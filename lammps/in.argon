@@ -1,0 +1,63 @@
+# ============================================================
+# Liquid Argon MD — Rahman (1964) Reproduction
+# IISc Bangalore, Maiti Group
+# LAMMPS input script
+# ============================================================
+
+units real
+atom_style atomic
+boundary p p p
+
+# FCC lattice: reduced density rho*=0.8442 => a*=(4/0.8442)^(1/3)=1.699
+# Box: 6x6x6 unit cells = 864 atoms, matching Rahman's N=864
+lattice fcc 1.699
+region box block 0 6 0 6 0 6
+create_box 1 box
+create_atoms 1 box
+
+# Argon LJ parameters (Rahman 1964: epsilon/kB=119.8 K, sigma=3.405 A)
+mass 1 39.948
+pair_style lj/cut 8.5
+pair_coeff 1 1 0.238 3.405   # epsilon=0.238 kcal/mol, sigma=3.405 A, rc=8.5 A
+
+# Initialization: T*=1.069 => T=94.4 K; Gaussian velocity distribution
+velocity all create 1.069 4928459 dist gaussian
+
+# Stage 1: NVT Equilibration (50 ps)
+# Nose-Hoover thermostat destroys FCC order, equilibrates liquid structure
+fix 1 all nvt temp 1.069 1.069 0.1
+timestep 0.001                # dt = 0.001 LJ tau ~ 2.16 fs
+thermo 1000
+run 50000                     # 50 ps equilibration
+
+unfix 1                       # Remove thermostat before production!
+
+# Stage 2: NVE Production (200 ps)
+# Microcanonical ensemble: conserves E, V, N
+# CRITICAL: no thermostat here — velocity rescaling corrupts VACF
+fix 2 all nve
+reset_timestep 0
+
+# RDF: 100 bins, averaged every 100 steps
+compute rdf all rdf 100 cutoff 8.5
+fix rdf_out all ave/time 100 1 100 c_rdf[*] file rdf.dat mode vector
+
+# MSD: unwrapped coordinates avoid PBC artefacts; component [4] = total 3D MSD
+compute msd all msd
+fix msd_out all ave/time 10 1 10 c_msd[4] file msd.dat
+
+# VACF + Green-Kubo
+# Nevery=1: per-step sampling for fine time resolution (~300 pts per zero-crossing)
+# Nrepeat=1000: correlate over 1000 lag times (1 ps window)
+# ave running: accumulate over all windows, improves SNR
+compute vacf_c all vacf
+fix vacf_out all ave/correlate 1 1000 1000 \
+    c_vacf_c[1] c_vacf_c[2] c_vacf_c[3] \
+    type auto file vacf.dat ave running
+
+thermo_style custom step temp press pe ke etotal
+thermo 1000
+
+run 200000                    # 200 ps production
+
+write_data final.data
